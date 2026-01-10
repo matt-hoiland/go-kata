@@ -16,28 +16,6 @@ import (
 func TestAggregator_Aggregate(t *testing.T) {
 	t.Parallel()
 
-	t.Run("success", func(t *testing.T) {
-		t.Parallel()
-
-		a := user.NewAggregator(
-			&fakeProfileService{
-				getName: func(ctx context.Context, id int) (string, error) {
-					return "Alice", nil
-				},
-			},
-			&fakeOrdersService{
-				getOrders: func(ctx context.Context, id int) (int, error) {
-					return 5, nil
-				},
-			},
-		)
-
-		u, err := a.Aggregate(12345)
-
-		require.NoError(t, err)
-		assert.Equal(t, u, &user.User{"Alice", 5})
-	})
-
 	t.Run("error", func(t *testing.T) {
 		t.Parallel()
 
@@ -92,19 +70,60 @@ func TestAggregator_Aggregate(t *testing.T) {
 
 	t.Run("synctest", func(t *testing.T) {
 		t.Parallel()
-		t.Run("context_deadline_exceeded", func(t *testing.T) {
+
+		t.Run("success", func(t *testing.T) {
 			t.Parallel()
+
 			synctest.Test(t, func(t *testing.T) {
 				a := user.NewAggregator(
 					&fakeProfileService{
 						getName: func(ctx context.Context, id int) (string, error) {
-							time.Sleep(20 * time.Second)
+							time.Sleep(10 * time.Second)
 							return "Alice", nil
 						},
 					},
 					&fakeOrdersService{
 						getOrders: func(ctx context.Context, id int) (int, error) {
+							time.Sleep(5 * time.Second)
 							return 5, nil
+						},
+					},
+				)
+
+				start := time.Now()
+				u, err := a.Aggregate(12345)
+				synctest.Wait()
+				duration := time.Since(start)
+
+				require.NoError(t, err)
+				assert.Equal(t, u, &user.User{"Alice", 5})
+				assertDurationWithinDelta(t, duration, 10*time.Second, 10*time.Microsecond)
+			})
+		})
+
+		t.Run("error/context_deadline_exceeded", func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				a := user.NewAggregator(
+					&fakeProfileService{
+						getName: func(ctx context.Context, id int) (string, error) {
+							select {
+							case <-ctx.Done():
+								return "", ctx.Err()
+							case <-time.After(30 * time.Second):
+								return "Alice", nil
+							}
+						},
+					},
+					&fakeOrdersService{
+						getOrders: func(ctx context.Context, id int) (int, error) {
+							select {
+							case <-ctx.Done():
+								return 0, ctx.Err()
+							case <-time.After(5 * time.Second):
+								return 5, nil
+							}
 						},
 					},
 					user.WithTimeout(10*time.Second),
